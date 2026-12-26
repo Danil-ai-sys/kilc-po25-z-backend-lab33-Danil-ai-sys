@@ -1,11 +1,11 @@
 # Report, lab 33
 
-**Name:** Sobar Danil
-**Group:** PO 25-Z
+**Name: Sobar Danil**
+**Group: PO 25-Z**
 
 ## PR
 
-- My `redis` PR:
+- My `redis` PR: https://github.com/Danil-ai-sys/kilc-po25-z-backend-lab33-Danil-ai-sys/pull/1
 
 ## Cache in /docs or Bruno
 
@@ -39,10 +39,3 @@ Before this lab a bot could try up to 20 passwords per minute for one name from 
 Free Redis on Render loses everything on a restart. Why is that fine for this lab, and what must never be stored only there? Two sentences.
 
 The cache fills again from the database and the limit counters simply start from zero, so nothing important is lost. Users, lots, bids, password hashes and refresh tokens must never be stored only in Redis.
-
-## Locust (optional)
-
-| Run | `/[id]` 50 % (ms) | `/[id]` 95 % (ms) |
-|---|---|---|
-| A (lab 32) | | |
-| E (with cache) | | |
