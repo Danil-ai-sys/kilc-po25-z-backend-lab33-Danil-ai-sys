@@ -23,8 +23,8 @@ Why is line 4 not a HIT? One sentence.
 
 ## On Render
 
-- My `/health` address and its answer:
-- `X-Cache` on the second GET of an item on Render:
+- My `/health` address and its answer: https://lab33-api-64ma.onrender.com/health → `{"status":"ok","redis":"ok"}`
+- `X-Cache` on the second GET of an item on Render: HIT
 
 ## Questions
 
