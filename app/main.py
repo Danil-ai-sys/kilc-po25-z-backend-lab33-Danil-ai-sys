@@ -1,10 +1,12 @@
 import time
 from uuid import uuid4
 
+import redis
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 
+from app.cache import cache
 from app.config import settings
 from app.logs import log, request_id, setup_logging
 from app.routers import auth, bids, live, lots, users
@@ -63,6 +65,11 @@ for router in (auth.router, users.router, lots.router, bids.router, live.router)
 
 
 @app.get("/health", tags=["health"])
-def health():
-    """Is the server alive?"""
-    return {"status": "ok"}
+def health() -> dict:
+    """200 while the server runs. `redis` says if the cache answers. Render and uptime checkers call it."""
+    try:
+        cache.ping()
+        redis_state = "ok"
+    except redis.RedisError:
+        redis_state = "down"
+    return {"status": "ok", "redis": redis_state}

@@ -1,7 +1,7 @@
 """Runs before the app is imported. You do not need to change this file.
 
 The tests use their own database file, test.db, made fresh each run, their own
-secret key and their own upload folder, test_uploads/. Environment variables
+secret key, their own upload folder, test_uploads/, and fakeredis. Environment variables
 beat .env, so your .env is not used.
 Once alembic.ini exists, the tables in test.db come from your migrations.
 """
@@ -17,6 +17,7 @@ os.environ["SECRET_KEY"] = "pytest-only-secret-key-0123456789abcdef"
 TEST_UPLOADS = ROOT / "test_uploads"
 shutil.rmtree(TEST_UPLOADS, ignore_errors=True)
 os.environ["UPLOAD_DIR"] = str(TEST_UPLOADS)
+os.environ["REDIS_URL"] = ""                # fakeredis, even if your .env points to Render
 
 if (ROOT / "alembic.ini").exists():
     from alembic import command

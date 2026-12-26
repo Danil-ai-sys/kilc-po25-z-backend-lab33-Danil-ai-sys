@@ -1,35 +1,43 @@
-"""Rate limits kept in memory: a list of hit times for every key."""
+"""Rate limits kept in Redis, so every server process sees the same counts."""
 import math
 import time
-from collections import defaultdict, deque
+from uuid import uuid4
 
+from app.cache import cache
 from app.config import settings
 
 
 class RateLimiter:
-    """At most `times` hits for one key in any `seconds` window."""
+    """At most `times` hits for one key in any `seconds` window.
 
-    def __init__(self, times: int, seconds: float):
+    Each key is a sorted set in Redis: members are hits, scores are their times.
+    """
+
+    def __init__(self, times: int, seconds: float, name: str = "default"):
         self.times = times
         self.seconds = seconds
-        self.hits: dict[str, deque[float]] = defaultdict(deque)
+        self.name = name
+
+    def _key(self, key: str) -> str:
+        return f"limit:{self.name}:{key}"
 
     def wait(self, key: str) -> int:
         """0 if the key may go on, else how many seconds to wait."""
-        now = time.monotonic()
-        hits = self.hits[key]
-        while hits and hits[0] <= now - self.seconds:      # forget hits older than the window
-            hits.popleft()
-        if len(hits) < self.times:
+        k, now = self._key(key), time.time()
+        cache.zremrangebyscore(k, 0, now - self.seconds)          # forget hits older than the window
+        if cache.zcard(k) < self.times:
             return 0
-        return math.ceil(hits[0] + self.seconds - now)
+        oldest = cache.zrange(k, 0, 0, withscores=True)[0][1]
+        return math.ceil(oldest + self.seconds - now)
 
     def hit(self, key: str) -> None:
-        self.hits[key].append(time.monotonic())
+        k = self._key(key)
+        cache.zadd(k, {uuid4().hex: time.time()})
+        cache.pexpire(k, math.ceil(self.seconds * 1000))          # Redis deletes the key when nobody hits it
 
     def reset(self, key: str) -> None:
-        self.hits.pop(key, None)
+        cache.delete(self._key(key))
 
 
-login_limiter = RateLimiter(settings.login_attempts, 60)
-action_limiter = RateLimiter(settings.actions_per_minute, 60)
+login_limiter = RateLimiter(settings.login_attempts, 60, name="login")
+action_limiter = RateLimiter(settings.actions_per_minute, 60, name="action")

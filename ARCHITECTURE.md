@@ -67,7 +67,7 @@ Client, routers, tables with their links, and the WebSocket room. Arrows show wh
 
 | Method | Path | Token | Answers | Lesson |
 |---|---|---|---|---|
-| GET | /health | no | 200 | 1 |
+| GET | /health | no | 200, with `redis`: ok or down | 1 |
 | POST | /lots | yes | 201, 401, 422 | 1 |
 | GET | /lots | no | 200 (`q`, `after`, `limit`, `offset`), 422 | 1, 25 |
 | GET | /lots/{id} | no | 200, 404 | 1 |
@@ -111,6 +111,7 @@ Client, routers, tables with their links, and the WebSocket room. Arrows show wh
 | app/security.py | password hash, JWT token, `get_current_user`, `CurrentUser`, `AdminUser` |
 | app/tasks.py | background tasks: avatar thumbnail, notifications |
 | app/limits.py | `RateLimiter`: failed logins and actions per minute |
+| app/cache.py | one Redis client (fakeredis without `REDIS_URL`): cache of a lot and its bids, rate limit counts |
 | app/deps.py | `LimitedUser` |
 | app/realtime.py | `ConnectionManager`: one room for each lot |
 | app/routers/auth.py | `/auth/token`, `/auth/refresh`, `/auth/logout`, `/auth/logout-all` |
