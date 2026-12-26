@@ -16,154 +16,241 @@ pytest
 
 Docs: `/docs`. API addresses start with `/api/v1`; the old ones without the prefix still work. Logs are JSON lines, each with a `request_id` (level: `LOG_LEVEL`).
 
-<!-- lab 32 instructions below -->
+`GET /lots/{id}` and `GET /lots/{id}/bids` are cached in Redis for 60 s (`X-Cache: HIT` or `MISS`). Rate limits are kept in Redis too. Without `REDIS_URL` the app uses fakeredis.
+
+<!-- lab 33 instructions below -->
 
 ---
 
-# Lab 32: Load testing with Locust
+# Lab 33: Redis cache and shared limits
 
-Homework. Deadline: **Fri 11.12, 23:59**. Do lab 31 first: this lab calls `/api/v1` and reads the JSON logs.
+Homework. Deadline: **Fri 11.12, 23:59**. Do labs 31 and 32 first.
 
-Your tests say the API is correct for one user. Now 50 and 200 people use it at once. How fast does it answer, and what breaks first? Locust plays those people: each one is a small Python class that clicks through your API.
+Redis is a server that keeps keys and values in memory. Two jobs for it here. A **cache**: the answer to a popular GET is kept in Redis for 60 seconds, so the database is not asked again. And **shared counters**: in lab 32 you saw that with 4 processes each one has its own `login_limiter`. In Redis, all processes see the same counts.
 
-You do 4 runs. Each one writes its numbers to `results/`, and you commit them.
+On your PC there is no Redis server, and you do not need one: `fakeredis` is a Redis that lives inside your Python process. On Render you use a real one.
 
-| Run | Users | Server | Command ends with |
-|---|---|---|---|
-| A | `Visitor`, 50 | 1 process | `--csv results/a` |
-| B | `Forgetful`, 50 | 1 process | `--csv results/b` |
-| C | `Forgetful`, 200 | 1 process | `--csv results/c` |
-| D | `Forgetful`, 200 | 4 processes | `--csv results/d` |
-
-## 0. Bring your lab 31 code here (5 min)
+## 0. Bring your lab 32 code here (5 min)
 
 - [ ] Clone this repository.
-- [ ] Copy from your lab 31 folder: `app/`, `docs/`, `migrations/`, `alembic.ini`, `service.py`, `ARCHITECTURE.md`, `requirements.txt`, `pytest.ini`, `.env.example`, `.env`.
+- [ ] Copy from your lab 32 folder: `app/`, `docs/`, `migrations/`, `alembic.ini`, `service.py`, `ARCHITECTURE.md`, `requirements.txt`, `pytest.ini`, `.env.example`, `.env`, `locustfile.py`, `results/`.
 - [ ] Do not copy `tests/`, `bench.py`, `conftest.py`, `make_admin.py`, `.gitignore`, `uploads/`, `.git`, `.venv` or `.db` files.
-- [ ] Copy the top part of your lab 31 README over the first 3 lines of this one.
-- [ ] `pip install locust`. Do **not** add it to `requirements.txt`: the server does not need it, only your computer does.
-- [ ] `git add .`, `git commit -m "Lab 31 code"`, `git push`. Then `git switch -c load`.
+- [ ] Copy the top part of your lab 32 README over the first 3 lines of this one.
+- [ ] Add two lines to `requirements.txt`: `redis` and `fakeredis`. Then `pip install -r requirements.txt`.
+- [ ] `git add .`, `git commit -m "Lab 32 code"`, `git push`. Then `git switch -c redis`.
 
-## Part A. The normal user (20 min)
+The examples are for the auction: `lots` and `bids`. Use your words from `service.py`. The tests look for the keys `<ITEMS>:<id>` and `<ITEMS>:<id>:<ACTIONS>`, for example `polls:7` and `polls:7:votes`.
 
-- [ ] Make `locustfile.py` next to `service.py`:
+## Part A. Connect (15 min)
+
+- [ ] In `app/config.py` (and in `.env.example`: `REDIS_URL=` and `CACHE_SECONDS=60`):
 
 ```python
-"""Load test for the API.
+    redis_url: str = ""                   # empty: fakeredis inside the process
+    cache_seconds: int = 60               # how long a cached answer lives
+```
 
-Start the server in one terminal (no --reload):   uvicorn app.main:app --port 8000
-Then in another:  locust -f locustfile.py Visitor --headless -u 50 -r 10 -t 60s --host http://127.0.0.1:8000 --csv results/a
+- [ ] Make a new file `app/cache.py`:
+
+```python
+"""One Redis client for the whole app.
+
+REDIS_URL set (on Render): a real Redis server, shared by every process.
+REDIS_URL empty (your PC, the tests): fakeredis, a Redis that lives inside this Python process.
 """
-import uuid
+import redis
 
-from locust import HttpUser, between, task
-
-import service
-
-API = "/api/v1"
-ITEMS = f"{API}/{service.ITEMS}"
-PASSWORD = "load-test-2026"
+from app.config import settings
 
 
-def sign_up(client) -> tuple[str, str]:
-    """A new user. Gives the name and an access token."""
-    name = "load" + uuid.uuid4().hex[:8]
-    client.post(f"{API}/users", json={"name": name, "password": PASSWORD})
-    r = client.post(f"{API}/auth/token", data={"username": name, "password": PASSWORD})
-    return name, r.json()["access_token"]
+def connect() -> redis.Redis:
+    if settings.redis_url:
+        return redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    from fakeredis import FakeRedis
+
+    return FakeRedis(decode_responses=True)
 
 
-class Visitor(HttpUser):
-    """A normal client: logs in once, keeps the token, mostly reads, sometimes makes an action."""
-
-    wait_time = between(1, 3)
-
-    def on_start(self):
-        self.name, token = sign_up(self.client)
-        self.client.headers["Authorization"] = f"Bearer {token}"
-        self.item_id = self.client.post(ITEMS, json=service.NEW_ITEM).json()["id"]
-
-    @task(5)
-    def list_items(self):
-        self.client.get(ITEMS, params={"limit": 20})
-
-    @task(3)
-    def one_item(self):
-        self.client.get(f"{ITEMS}/{self.item_id}", name=f"{ITEMS}/[id]")
-
-    @task(2)
-    def actions(self):
-        self.client.get(f"{ITEMS}/{self.item_id}/{service.ACTIONS}", name=f"{ITEMS}/[id]/{service.ACTIONS}")
-
-    @task(1)
-    def make_action(self):
-        self.client.post(
-            f"{ITEMS}/{self.item_id}/{service.ACTIONS}", json=service.NEW_ACTION, name=f"{ITEMS}/[id]/{service.ACTIONS}"
-        )
-
-    @task(1)
-    def me(self):
-        self.client.get(f"{API}/users/me")
+cache = connect()
 ```
 
-- [ ] Terminal 1: `uvicorn app.main:app --port 8000`. Not `fastapi dev`: its reloader watches files and makes the numbers worse.
-- [ ] Terminal 2: run A (the command from the top of the file). It takes 60 s and prints a table at the end.
-- [ ] Write the numbers of the **Aggregated** row into `REPORT.md`: requests per second, 50 % (median), 95 %, failures.
-
-> **Как читать таблицу.** `50%` (медиана): половина запросов была быстрее этого числа. `95%`: 95 запросов из 100 были быстрее, а 5 медленнее. Среднее врёт: один запрос на 30 секунд портит среднее, но медиану почти не трогает. Поэтому смотрят на 50 % и 95 %.
->
-> **Зачем `name=`.** Без него каждый лот попадёт в таблицу отдельной строкой: `/lots/1`, `/lots/2`... С `name` все они одна строка `/lots/[id]`.
->
-> **Зачем `wait_time`.** Живой человек не кликает 1000 раз в секунду. `between(1, 3)` значит: после каждого действия пауза от 1 до 3 секунд.
-
-## Part B. The bad client (15 min)
-
-Some apps log in again before every request instead of keeping the token.
-
-- [ ] Add a second class at the end of `locustfile.py`:
+- [ ] In `app/main.py`, `/health` reports Redis too:
 
 ```python
-class Forgetful(HttpUser):
-    """A bad client: logs in again before every request instead of keeping the token."""
+import redis
 
-    wait_time = between(1, 3)
+from app.cache import cache
 
-    def on_start(self):
-        self.name, _ = sign_up(self.client)
 
-    @task
-    def login_then_read(self):
-        r = self.client.post(f"{API}/auth/token", data={"username": self.name, "password": PASSWORD})
-        self.client.get(f"{API}/users/me", headers={"Authorization": f"Bearer {r.json()['access_token']}"})
+@app.get("/health", tags=["health"])
+def health() -> dict:
+    """200 while the server runs. `redis` says if the cache answers. Render and uptime checkers call it."""
+    try:
+        cache.ping()
+        redis_state = "ok"
+    except redis.RedisError:
+        redis_state = "down"
+    return {"status": "ok", "redis": redis_state}
 ```
 
-- [ ] Run B: the same command, but `Forgetful` instead of `Visitor` and `--csv results/b`.
-- [ ] Compare `/auth/token` with `/users/me` in the table. Which one is slower, and how many times?
+- [ ] `pytest tests/test_16_redis.py -k "answers or health"`: 2 passed
 
-> **Почему вход такой медленный.** Argon2 специально считает долго и берёт много памяти: так перебирать пароли дорого. Один вход в секунду для человека незаметен. Сотня входов в секунду для сервера уже тяжёлая работа.
+> **`decode_responses=True`.** Redis хранит байты. С этим флагом клиент сам превращает их в строки `str`, и не нужно писать `.decode()` после каждого `get`.
 
-## Part C. Find what breaks (20 min)
+## Part B. Cache one item (20 min)
 
-- [ ] Restart the server so it starts clean. Run C: `Forgetful`, `-u 200 -r 20`, `--csv results/c`.
-- [ ] Watch terminal 1. Do `ERROR` lines appear? If not, try `-u 300`, and write in the report where it started to break.
-- [ ] Find one `ERROR` line in the log and read the last line of its `"error"`. Copy it into `REPORT.md`.
+- [ ] In your items router (`app/routers/lots.py` for the auction):
 
-> **Что вы, скорее всего, увидите.** `QueuePool limit of size 5 overflow 10 reached, connection timed out`. У SQLAlchemy 15 соединений с базой. Каждый запрос держит соединение, пока считается Argon2. Двести человек ждут свободное соединение, ждут 30 секунд и получают 500. Узкое место не в базе и не в сети: процессор занят хешами, а пока он занят, соединения не освобождаются.
+```python
+from fastapi import Response
 
-## Part D. More processes (15 min)
+from app.cache import cache
+from app.config import settings
 
-- [ ] Stop the server. Start it with 4 processes: `uvicorn app.main:app --port 8000 --workers 4`.
-- [ ] Run D: the same as C, `--csv results/d`.
-- [ ] Compare C and D in `REPORT.md`: requests per second, 95 %, failures.
 
-> **Почему стало лучше.** Python в одном процессе считает хеши на одном ядре. Четыре процесса используют четыре ядра. Но у каждого процесса своя память: свой `login_limiter`, свой `action_limiter`, свой список WebSocket-подключений. С 4 процессами бот получает не 5 попыток входа в минуту, а до 20. Как сделать память общей для всех процессов, разбирает lab 33.
+@router.get("/{lot_id}", response_model=LotOut, responses={404: {"description": "No lot with this id"}})
+def get_lot(lot_id: int, session: SessionDep, response: Response):
+    """One lot. Cached for 60 s; the `X-Cache` header says HIT or MISS."""
+    key = f"lots:{lot_id}"
+    cached = cache.get(key)
+    if cached is not None:
+        response.headers["X-Cache"] = "HIT"
+        return LotOut.model_validate_json(cached)
+    lot = lot_out(find_lot(session, lot_id))
+    cache.set(key, lot.model_dump_json(), ex=settings.cache_seconds)
+    response.headers["X-Cache"] = "MISS"
+    return lot
+```
+
+- [ ] `pytest tests/test_16_redis.py -k "item_ or database or 404"`: 4 passed. Old tests that change an item fail until part C: they read the stale copy.
+
+> **Как это работает.** Сначала спрашиваем Redis. Есть ответ (HIT): отдаём его, базу не трогаем вообще, тест `test_hit_does_not_touch_the_database` это проверяет. Нет ответа (MISS): читаем базу, кладём ответ в Redis на 60 секунд и отдаём. Это называется cache-aside.
 >
-> **Настоящее лекарство.** Не держать хеш на сервере дольше нужного, а клиенту не входить заново: ваш `Visitor` и refresh-токены из lab 27 как раз для этого.
+> **Почему `ex=60`.** Ключ с временем жизни (TTL) Redis удалит сам. Даже если вы где-то забыли сбросить кэш, неверный ответ проживёт не дольше минуты.
+>
+> **404 не кэшируем.** `find_lot` бросает исключение до `cache.set`, поэтому в кэш попадают только настоящие лоты.
+
+## Part C. Forget on change (15 min)
+
+A cached answer is a copy. When the item changes, the copy is wrong. Delete it, and the next GET reads the database again.
+
+- [ ] In the same router, a helper:
+
+```python
+def forget(lot_id: int) -> None:
+    """The lot changed: drop its cached answers. The next GET reads the database again."""
+    cache.delete(f"lots:{lot_id}", f"lots:{lot_id}:bids")
+```
+
+- [ ] Call `forget(lot_id)` after `session.commit()` in PATCH, in DELETE and in the POST that makes an action.
+
+- [ ] `pytest tests/test_16_redis.py -k "forgets"`: 4 passed. The WebSocket test passes for now because the list is not cached yet; it starts to matter in part D.
+
+> **Самая трудная часть кэша.** Не положить в кэш, а вовремя удалить. Каждое место, где данные меняются, должно сбросить кэш. Забыли одно, и пользователи 60 секунд видят старое.
+
+## Part D. Cache the list of actions (15 min)
+
+- [ ] The list route, the same way. A list is not one model, so use `json`:
+
+```python
+import json
+
+
+@router.get("/{lot_id}/bids", response_model=list[BidOut], responses={404: {"description": "No lot with this id"}})
+def list_bids(lot_id: int, session: SessionDep, response: Response):
+    """Bids on a lot, oldest first. Cached like the lot."""
+    key = f"lots:{lot_id}:bids"
+    cached = cache.get(key)
+    if cached is not None:
+        response.headers["X-Cache"] = "HIT"
+        return json.loads(cached)
+    find_lot(session, lot_id)
+    stmt = select(Bid).options(selectinload(Bid.author)).where(Bid.lot_id == lot_id).order_by(Bid.id)
+    bids = [bid_out(bid).model_dump() for bid in session.scalars(stmt)]
+    cache.set(key, json.dumps(bids), ex=settings.cache_seconds)
+    response.headers["X-Cache"] = "MISS"
+    return bids
+```
+
+- [ ] Run `pytest tests/test_16_redis.py -k "websocket"`. It fails: an action from the WebSocket room does not forget the list. Fix it: in `app/routers/ws.py`, `from app.routers.lots import forget`, and call `forget(lot_id)` after the commit there too.
+
+- [ ] `pytest tests/test_16_redis.py -k "actions or forgets"`: 5 passed
+
+## Part E. Limits in Redis (20 min)
+
+- [ ] Replace `app/limits.py`. The class keeps its three methods, so `auth.py` and `deps.py` do not change:
+
+```python
+"""Rate limits kept in Redis, so every server process sees the same counts."""
+import math
+import time
+from uuid import uuid4
+
+from app.cache import cache
+from app.config import settings
+
+
+class RateLimiter:
+    """At most `times` hits for one key in any `seconds` window.
+
+    Each key is a sorted set in Redis: members are hits, scores are their times.
+    """
+
+    def __init__(self, times: int, seconds: float, name: str = "default"):
+        self.times = times
+        self.seconds = seconds
+        self.name = name
+
+    def _key(self, key: str) -> str:
+        return f"limit:{self.name}:{key}"
+
+    def wait(self, key: str) -> int:
+        """0 if the key may go on, else how many seconds to wait."""
+        k, now = self._key(key), time.time()
+        cache.zremrangebyscore(k, 0, now - self.seconds)          # forget hits older than the window
+        if cache.zcard(k) < self.times:
+            return 0
+        oldest = cache.zrange(k, 0, 0, withscores=True)[0][1]
+        return math.ceil(oldest + self.seconds - now)
+
+    def hit(self, key: str) -> None:
+        k = self._key(key)
+        cache.zadd(k, {uuid4().hex: time.time()})
+        cache.pexpire(k, math.ceil(self.seconds * 1000))          # Redis deletes the key when nobody hits it
+
+    def reset(self, key: str) -> None:
+        cache.delete(self._key(key))
+
+
+login_limiter = RateLimiter(settings.login_attempts, 60, name="login")
+action_limiter = RateLimiter(settings.actions_per_minute, 60, name="action")
+```
+
+- [ ] `pytest tests/test_16_redis.py`: 14 passed
+- [ ] `pytest`: everything passes, the lab 29 limit tests too
+
+> **Что поменялось.** Раньше очередь времён лежала в словаре Python, теперь в Redis: отсортированное множество (sorted set), где оценка каждого элемента это время. `zremrangebyscore` выбрасывает старые, `zcard` считает оставшиеся. Логика та же, что в lab 29, но память общая для всех процессов и не пропадает при перезапуске сервера.
+>
+> **`time.time()`, а не `time.monotonic()`.** `monotonic` у каждого процесса свой, сравнивать их между процессами нельзя. Время на часах одно на всех.
+
+## Part F. A real Redis on Render (15 min)
+
+Your API from this week's lessons is on Render. Give it a real Redis:
+
+- [ ] Render dashboard: **New**, **Key Value**. Plan **Free**, the same region as your web service. Create it.
+- [ ] On its page, copy the **Internal** URL (`redis://red-...:6379`). Internal: only your Render services can reach it, nobody on the internet.
+- [ ] Your web service, **Environment**: add `REDIS_URL` with that URL. Save; Render redeploys.
+- [ ] Merge this lab into the branch Render deploys. Open `https://<your-app>.onrender.com/health`: `"redis": "ok"`.
+- [ ] Open one item twice in Bruno and look at the `X-Cache` header.
+
+> **Бесплатный Redis на Render** хранит данные только в памяти: перезапуск стирает всё. Для кэша и счётчиков это не страшно: кэш заполнится заново, счётчики начнут с нуля. Хранить там то, что нельзя потерять, нельзя.
+
+## Part G, optional. Locust again
+
+- [ ] Run A from lab 32 again (`Visitor`, 50 users), `--csv results/e`. Compare `/[id]` lines with run A in `REPORT.md`.
 
 ## Hand in by Fri 11.12, 23:59
 
-- [ ] `results/` has `a_stats.csv`, `b_stats.csv`, `c_stats.csv`, `d_stats.csv` (and the other files Locust wrote)
-- [ ] `pytest tests/test_15_load.py`: 10 passed
-- [ ] `pytest`: everything passes
 - [ ] `REPORT.md` filled in
-- [ ] Commit, push, open a PR from `load`, read your own **Files changed**, merge
+- [ ] `pytest`: everything passes
+- [ ] Commit, push, open a PR from `redis`, read your own **Files changed**, merge

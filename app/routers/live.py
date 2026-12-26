@@ -6,6 +6,7 @@ from app.security import user_from_token
 from app.database import SessionLocal
 from app.models import Bid, Lot
 from app.realtime import manager
+from app.routers.lots import forget
 from app.schemas import BidIn, bid_out
 
 router = APIRouter(tags=["live"])
@@ -54,6 +55,7 @@ async def lot_room(websocket: WebSocket, lot_id: int, token: str | None = None):
                 bid = Bid(amount=body.amount, lot_id=lot_id, user_id=user_id)
                 db.add(bid)
                 db.commit()
+                forget(lot_id)
                 db.refresh(bid)
                 event = bid_out(bid)
             await manager.broadcast(lot_id, event)

@@ -8,3 +8,5 @@ httpx2
 pydantic-settings
 alembic
 pillow
+redis
+fakeredis

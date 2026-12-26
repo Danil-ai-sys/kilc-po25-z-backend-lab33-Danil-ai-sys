@@ -18,7 +18,7 @@ def test_diagram_picture_is_there():
 def test_health(client):
     r = client.get("/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok"}
+    assert r.json()["status"] == "ok"
 
 
 def test_create_item(make_item):

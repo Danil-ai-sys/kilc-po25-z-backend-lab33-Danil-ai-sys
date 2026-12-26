@@ -1,9 +1,11 @@
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
+from app.cache import cache
+from app.config import settings
 from app.security import get_current_user
 from app.database import get_db
 from app.models import Lot, User
@@ -17,6 +19,11 @@ def find_lot(db: Session, lot_id: int) -> Lot:
     if lot is None:
         raise HTTPException(404, "Lot not found")
     return lot
+
+
+def forget(lot_id: int) -> None:
+    """The lot changed: drop its cached answers. The next GET reads the database again."""
+    cache.delete(f"lots:{lot_id}", f"lots:{lot_id}:bids")
 
 
 @router.post("", status_code=201, response_model=LotOut, responses={401: {"description": "Missing, wrong or expired access token"}})
@@ -48,9 +55,17 @@ def list_lots(
 
 
 @router.get("/{lot_id}", response_model=LotOut, responses={404: {"description": "No lot with this id"}})
-def get_lot(lot_id: int, db: Session = Depends(get_db)):
-    """One lot."""
-    return lot_out(find_lot(db, lot_id))
+def get_lot(lot_id: int, response: Response, db: Session = Depends(get_db)):
+    """One lot. Cached for 60 s; the `X-Cache` header says HIT or MISS."""
+    key = f"lots:{lot_id}"
+    cached = cache.get(key)
+    if cached is not None:
+        response.headers["X-Cache"] = "HIT"
+        return LotOut.model_validate_json(cached)
+    lot = LotOut(**lot_out(find_lot(db, lot_id)))
+    cache.set(key, lot.model_dump_json(), ex=settings.cache_seconds)
+    response.headers["X-Cache"] = "MISS"
+    return lot
 
 
 @router.patch("/{lot_id}", response_model=LotOut, responses={401: {"description": "Missing, wrong or expired access token"}, 403: {"description": "Not your lot"}, 404: {"description": "No lot with this id"}})
@@ -67,6 +82,7 @@ def change_lot(
     for field, value in body.model_dump(exclude_none=True).items():
         setattr(lot, field, value)
     db.commit()
+    forget(lot_id)
     db.refresh(lot)
     return lot_out(lot)
 
@@ -79,3 +95,4 @@ def delete_lot(lot_id: int, user: User = Depends(get_current_user), db: Session 
         raise HTTPException(403, "This is not your lot")
     db.delete(lot)
     db.commit()
+    forget(lot_id)
